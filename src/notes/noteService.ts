@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
+import { emit } from '@tauri-apps/api/event';
 import { isTauriRuntime } from '@/filesystem/fileSystemService';
 
 export interface StoredNote {
@@ -70,7 +71,6 @@ export async function openSettingsInMainWindow(): Promise<void> {
 export async function broadcastNotesChange(change: NotesChange): Promise<void> {
   if (!isTauriRuntime()) return;
   try {
-    const { emit } = await import('@tauri-apps/api/event');
     await emit(NOTES_CHANGED_EVENT, change);
   } catch {
     // Cross-window refresh is auxiliary; a saved note must not look failed if broadcasting fails.

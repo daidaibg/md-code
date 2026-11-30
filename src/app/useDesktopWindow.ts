@@ -1,6 +1,8 @@
 import { onBeforeUnmount, onMounted, watch } from 'vue';
 import { invoke } from '@tauri-apps/api/core';
+import { LogicalSize, PhysicalPosition } from '@tauri-apps/api/dpi';
 import { listen } from '@tauri-apps/api/event';
+import { availableMonitors, getCurrentWindow } from '@tauri-apps/api/window';
 import { isSupportedTextPath, isTauriRuntime } from '@/filesystem/fileSystemService';
 
 const OPEN_FILES_EVENT = 'md-code://open-files';
@@ -123,35 +125,22 @@ export function useDesktopWindow(options: DesktopWindowOptions): void {
   onMounted(() => {
     if (!isTauriRuntime()) return;
 
+    const appWindow = getCurrentWindow();
     // Page navigation must not depend on window placement/resize setup succeeding.
-    void import('@tauri-apps/api/window').then(({ getCurrentWindow }) => {
-      if (disposed) return;
-      const appWindow = getCurrentWindow();
-      void appWindow.listen(OPEN_NOTES_EVENT, () => {
-        if (!disposed) options.openNotes();
-      }).then(unlisten => {
-        if (disposed) unlisten();
-        else unlistenOpenNotes = unlisten;
-      }).catch(error => console.error('注册托盘便签事件失败', error));
-      void appWindow.listen(OPEN_SETTINGS_EVENT, () => {
-        if (!disposed) options.openSettings();
-      }).then(unlisten => {
-        if (disposed) unlisten();
-        else unlistenOpenSettings = unlisten;
-      }).catch(error => console.error('注册托盘设置事件失败', error));
-    });
+    void appWindow.listen(OPEN_NOTES_EVENT, () => {
+      if (!disposed) options.openNotes();
+    }).then(unlisten => {
+      if (disposed) unlisten();
+      else unlistenOpenNotes = unlisten;
+    }).catch(error => console.error('注册托盘便签事件失败', error));
+    void appWindow.listen(OPEN_SETTINGS_EVENT, () => {
+      if (!disposed) options.openSettings();
+    }).then(unlisten => {
+      if (disposed) unlisten();
+      else unlistenOpenSettings = unlisten;
+    }).catch(error => console.error('注册托盘设置事件失败', error));
 
     void (async () => {
-      const [
-        { LogicalSize, PhysicalPosition },
-        { availableMonitors, getCurrentWindow }
-      ] = await Promise.all([
-        import('@tauri-apps/api/dpi'),
-        import('@tauri-apps/api/window')
-      ]);
-      if (disposed) return;
-
-      const appWindow = getCurrentWindow();
       savedWindowState = options.shouldPersistWindowState() ? readWindowState() : undefined;
       if (savedWindowState) {
         try {

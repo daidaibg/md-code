@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { listen } from '@tauri-apps/api/event';
 import { storeToRefs } from 'pinia';
 import Sortable from 'sortablejs';
 import ScrollArea from '@/components/scroll/ScrollArea.vue';
@@ -388,16 +389,15 @@ onMounted(() => {
   window.addEventListener('storage', onListStorage);
   void store.load(props.directory);
   if (isTauriRuntime()) {
-    void import('@tauri-apps/api/event').then(async ({ listen }) => {
-      const unlisten = await listen<NotesChange>(NOTES_CHANGED_EVENT, ({ payload }) => {
-        if (payload.sourceId === sourceId || payload.directory !== props.directory) return;
-        if (pendingNote?.id === payload.id) {
-          if (payload.type === 'delete') return;
-          if (payload.note && pendingNote.updatedAt >= payload.note.updatedAt) return;
-        }
-        if (payload.type === 'save' && payload.note) store.applyExternalSave(payload.note);
-        else if (payload.type === 'delete') store.applyExternalDelete(payload.id);
-      });
+    void listen<NotesChange>(NOTES_CHANGED_EVENT, ({ payload }) => {
+      if (payload.sourceId === sourceId || payload.directory !== props.directory) return;
+      if (pendingNote?.id === payload.id) {
+        if (payload.type === 'delete') return;
+        if (payload.note && pendingNote.updatedAt >= payload.note.updatedAt) return;
+      }
+      if (payload.type === 'save' && payload.note) store.applyExternalSave(payload.note);
+      else if (payload.type === 'delete') store.applyExternalDelete(payload.id);
+    }).then(unlisten => {
       if (disposed) unlisten();
       else unlistenNotesChanged = unlisten;
     });
