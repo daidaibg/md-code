@@ -881,6 +881,7 @@ watch(
   height: 21px;
   display: grid;
   place-items: center;
+  cursor: pointer;
   margin-left: auto;
   flex: 0 0 auto;
   border-radius: 3px;

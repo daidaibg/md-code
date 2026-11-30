@@ -204,6 +204,10 @@
       background: #f0f6fc !important;
       box-shadow: inset 2px 0 #007acc;
     }
+    .milkdown-code-block .cm-editor:has(.cm-selectionBackground) .cm-activeLine {
+      background: transparent !important;
+      box-shadow: none;
+    }
     .milkdown-code-block .cm-matchingBracket {
       background: #cbe2f7;
       color: #24292f !important;

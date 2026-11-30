@@ -56,6 +56,18 @@ const emit = defineEmits<{
 const host = ref<HTMLElement>();
 const clipboardMenu = ref<{ left: number; top: number; selected: boolean }>();
 function closeClipboardMenu(): void { clipboardMenu.value = undefined; }
+function pastePlainText(view: import('@milkdown/kit/prose/view').EditorView, text: string): void {
+  const { schema, selection } = view.state;
+  const normalized = text.replace(/\r\n?/gu, '\n');
+  const tr = view.state.tr;
+  if (selection.$from.parent.type.spec.code) tr.insertText(normalized);
+  else {
+    const paragraphs = normalized.split('\n').map(line =>
+      schema.nodes.paragraph.create(null, line ? schema.text(line) : undefined));
+    tr.replaceSelection(new Slice(Fragment.fromArray(paragraphs), 1, 1));
+  }
+  view.dispatch(tr.scrollIntoView());
+}
 function openClipboardMenu(event: MouseEvent): void {
   const target = event.target as HTMLElement;
   if (!instance || target.closest('.cm-editor, input, textarea') || !target.closest('.ProseMirror')) return;
@@ -95,15 +107,8 @@ async function clipboardAction(action: 'copy' | 'copy-text' | 'paste' | 'paste-t
       if (view.isDestroyed || view.state !== originalState) return;
       if (action === 'paste' && html) view.pasteHTML(html);
       else if (text) {
-        if (action === 'paste-text') {
-          const { schema, selection } = view.state;
-          if (selection.$from.parent.type.spec.code) view.dispatch(view.state.tr.insertText(text));
-          else {
-            const paragraphs = text.replace(/\r\n?/gu, '\n').split('\n').map(line =>
-              schema.nodes.paragraph.create(null, line ? schema.text(line) : undefined));
-            view.dispatch(view.state.tr.replaceSelection(new Slice(Fragment.fromArray(paragraphs), 1, 1)).scrollIntoView());
-          }
-        } else view.pasteText(text);
+        if (action === 'paste-text') pastePlainText(view, text);
+        else view.pasteText(text);
       }
       view.focus();
     }
@@ -119,7 +124,49 @@ onBeforeUnmount(() => {
 });
 const floatingLayer = ref<HTMLElement>();
 let floatingObserver: MutationObserver | undefined;
+const sideBySideIcon = '<svg viewBox="0 0 24 18" width="18" height="18" aria-hidden="true"><rect x="2" y="2" width="8" height="14" rx="1.5"/><rect x="14" y="2" width="8" height="14" rx="1.5" opacity=".55"/></svg>';
+const stackedIcon = '<svg viewBox="0 0 24 18" width="18" height="18" aria-hidden="true"><rect x="2" y="1" width="20" height="6" rx="1.5"/><rect x="2" y="11" width="20" height="6" rx="1.5" opacity=".55"/></svg>';
+
+function updateMermaidLayoutButton(button: HTMLButtonElement, sideBySide: boolean): void {
+  const action = sideBySide ? '切换为上下布局' : '切换为左右布局';
+  const label = sideBySide ? '上下布局' : '左右布局';
+  button.innerHTML = `${sideBySide ? stackedIcon : sideBySideIcon}<span>${label}</span>`;
+  button.title = action;
+  button.setAttribute('aria-label', action);
+  button.setAttribute('aria-pressed', String(sideBySide));
+}
+
+function syncMermaidLayoutButtons(): void {
+  for (const block of host.value?.querySelectorAll<HTMLElement>('.milkdown-code-block') ?? []) {
+    const actions = block.querySelector<HTMLElement>('.tools-button-group');
+    const hasMermaidPreview = Boolean(block.querySelector('.visual-mermaid-preview'));
+    const existing = actions?.querySelector<HTMLButtonElement>('.mermaid-layout-button');
+    if (!actions || !hasMermaidPreview) {
+      existing?.remove();
+      block.classList.remove('mermaid-side-by-side');
+      continue;
+    }
+    if (existing) continue;
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'mermaid-layout-button';
+    updateMermaidLayoutButton(button, block.classList.contains('mermaid-side-by-side'));
+    actions.insertBefore(button, actions.lastElementChild);
+  }
+}
+
+function onMermaidLayoutClick(event: MouseEvent): void {
+  const button = (event.target as Element).closest<HTMLButtonElement>('.mermaid-layout-button');
+  const block = button?.closest<HTMLElement>('.milkdown-code-block');
+  if (!button || !block) return;
+  event.preventDefault();
+  event.stopPropagation();
+  const sideBySide = block.classList.toggle('mermaid-side-by-side');
+  updateMermaidLayoutButton(button, sideBySide);
+}
+
 function relocateFloatingElements(): void {
+  syncMermaidLayoutButtons();
   const layer = floatingLayer.value;
   if (!layer) return;
   host.value?.querySelectorAll<HTMLElement>('.milkdown-toolbar, .milkdown-link-preview, .milkdown-link-edit').forEach(element => {
@@ -689,6 +736,29 @@ onMounted(async () => {
       .use(remarkVisualBlankLines)
       .config(ctx => ctx.update(editorViewOptionsCtx, options => ({
         ...options, attributes: { class: `md-editor-preview ${previewThemeClass(props.previewTheme)}` },
+        handlePaste: (view, event, slice) => {
+          if (options.handlePaste?.(view, event, slice)) return true;
+          if (!view.editable || view.state.selection.$from.parent.type.spec.code) return false;
+          const metadata = event.clipboardData?.getData('vscode-editor-data');
+          if (!metadata) return false;
+
+          let language: unknown;
+          try { language = JSON.parse(metadata)?.mode; }
+          catch {
+            // Let ProseMirror insert the parsed content without retrying the metadata in Milkdown.
+            view.dispatch(view.state.tr.replaceSelection(slice).scrollIntoView());
+            return true;
+          }
+          const text = event.clipboardData?.getData('text/plain');
+          if (!text || typeof language !== 'string' || !language) return false;
+          if (language === 'scminput' || language === 'plaintext') pastePlainText(view, text);
+          else {
+            const { schema, tr } = view.state;
+            const block = schema.nodes.code_block.create({ language }, schema.text(text.replace(/\r\n?/gu, '\n')));
+            view.dispatch(tr.replaceSelectionWith(block).scrollIntoView());
+          }
+          return true;
+        },
         // The nested editor owns its cursor scrolling; don't scroll it a second
         // time using ProseMirror's outer selection coordinates.
         handleScrollToSelection: view => {
@@ -795,7 +865,7 @@ defineExpose({ focus, undo, redo, selectAll, runCommand });
     <p v-if="!ready" class="visual-message">正在加载可视化编辑器…</p>
     <div class="visual-body" :class="{ 'with-toc': tocOpen }">
     <ScrollArea label="便签可视化编辑" class="visual-scroll" :horizontal="false" @viewport-change="scrollViewport = $event" @scroll="updateActiveHeading(); dismissSuggestions(); closeLanguageMenu()">
-      <div ref="host" class="visual-host md-editor markdown-preview-host" :class="[themeScope, { 'md-editor-dark': theme === 'dark' }]" @contextmenu="openClipboardMenu" @click.capture="openLanguageMenu" @keydown.capture="onEditorKeydown" @mousedown="blockDrag.start" @dragstart.capture="blockDrag.preventNativeDrag" />
+      <div ref="host" class="visual-host md-editor markdown-preview-host" :class="[themeScope, { 'md-editor-dark': theme === 'dark' }]" @contextmenu="openClipboardMenu" @click.capture="openLanguageMenu" @click="onMermaidLayoutClick" @keydown.capture="onEditorKeydown" @mousedown="blockDrag.start" @dragstart.capture="blockDrag.preventNativeDrag" />
     </ScrollArea>
     <MarkdownToc v-if="tocOpen" class="visual-toc" :items="headings" :active-id="activeHeading" @navigate="navigateHeading" />
     </div>
@@ -846,6 +916,21 @@ defineExpose({ focus, undo, redo, selectAll, runCommand });
 .visual-host :deep(.milkdown-code-block:has(.visual-mermaid-preview)) { background: var(--panel-bg); color: var(--text-primary); border: 1px solid var(--border-subtle); }
 .visual-host :deep(.milkdown-code-block:has(.visual-mermaid-preview) .tools)::before { display: none; }
 .visual-host :deep(.milkdown-code-block:has(.visual-mermaid-preview) .tools) { padding-left: 0; }
+.visual-host :deep(.mermaid-layout-button) { display: none; align-items: center; justify-content: center; gap: 5px; min-width: 74px; height: 26px; padding: 0 8px; border: 0; font-size: 13px; line-height: 26px; white-space: nowrap; cursor: pointer; }
+.visual-host :deep(.mermaid-layout-button svg) { flex: 0 0 18px; width: 18px; height: 18px; }
+.visual-host :deep(.milkdown-code-block:has(.visual-mermaid-preview):has(.codemirror-host:not(.hidden)) .mermaid-layout-button) { display: inline-flex; }
+.visual-host :deep(.mermaid-layout-button[aria-pressed='true']) { color: var(--accent) !important; background: color-mix(in srgb, var(--accent) 12%, transparent) !important; }
+.visual-host :deep(.mermaid-side-by-side:has(.codemirror-host:not(.hidden))) { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); column-gap: 16px; align-items: stretch; }
+.visual-host :deep(.mermaid-side-by-side:has(.codemirror-host:not(.hidden)) .tools) { grid-column: 1 / -1; }
+.visual-host :deep(.mermaid-side-by-side:has(.codemirror-host:not(.hidden)) .codemirror-host) { grid-column: 1; min-width: 0; }
+.visual-host :deep(.mermaid-side-by-side:has(.codemirror-host:not(.hidden)) .preview-panel) { grid-column: 2; min-width: 0; padding-left: 16px; border-left: 1px solid var(--border-subtle); }
+.visual-host :deep(.mermaid-side-by-side:has(.codemirror-host:not(.hidden)) .visual-mermaid-preview svg) { width: 100%; }
+.visual-host :deep(.mermaid-side-by-side:has(.codemirror-host:not(.hidden)) .preview-divider) { display: none; }
+@media (max-width: 820px) {
+  .visual-host :deep(.mermaid-side-by-side:has(.codemirror-host:not(.hidden))) { display: block; }
+  .visual-host :deep(.mermaid-side-by-side:has(.codemirror-host:not(.hidden)) .preview-panel) { padding-left: 0; border-left: 0; }
+  .visual-host :deep(.mermaid-side-by-side:has(.codemirror-host:not(.hidden)) .preview-divider) { display: block; }
+}
 .note-clipboard-menu { position: fixed; z-index: 240; width: 170px; padding: 5px; border: 1px solid var(--menu-popup-border); border-radius: 5px; color: var(--menu-text); background: var(--menu-popup-bg); box-shadow: var(--popup-shadow); }
 .note-clipboard-menu button { display: block; width: 100%; height: 30px; border: 0; border-radius: 3px; padding: 0 10px; text-align: left; color: inherit; background: transparent; font-size: 12px; cursor: pointer; }
 .note-clipboard-menu button:hover { background: var(--menu-selection-bg); color: var(--menu-selection-text); }
